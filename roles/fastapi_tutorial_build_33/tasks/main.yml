@@ -1,0 +1,79 @@
+---
+- name: Install required system packages
+  ansible.builtin.package:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+      - git
+      - postgresql
+      - postgresql-contrib
+      - libpq-dev
+    state: present
+- name: Create application directory
+  ansible.builtin.file:
+    path: "{{ fastapi_app_path | default('/opt/fastapi-tutorial') }}"
+    owner: "{{ fastapi_service_user | default('root') }}"
+    group: "{{ fastapi_service_group | default('root') }}"
+    mode: "0755"
+    state: directory
+- name: Clone FastAPI tutorial repository
+  ansible.builtin.git:
+    repo: "{{ fastapi_repo_url | default('https://github.com/dibanez/fastapi_tutorial.git') }}"
+    dest: "{{ fastapi_app_path | default('/opt/fastapi-tutorial') }}"
+    version: "{{ fastapi_repo_branch | default('main') }}"
+    update: true
+- name: Create Python virtual environment
+  ansible.builtin.command:
+    cmd: python3 -m venv {{ fastapi_app_path | default('/opt/fastapi-tutorial') }}/venv
+    creates: "{{ fastapi_app_path | default('/opt/fastapi-tutorial') }}/venv"
+- name: Install Python dependencies
+  ansible.builtin.pip:
+    requirements: "{{ fastapi_app_path | default('/opt/fastapi-tutorial') }}/requirements.txt"
+    virtualenv: "{{ fastapi_app_path | default('/opt/fastapi-tutorial') }}/venv"
+    state: present
+- name: Ensure PostgreSQL service is enabled and started
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+- name: Create PostgreSQL user
+  ansible.builtin.command:
+    cmd: sudo -u postgres psql -c "CREATE USER {{ fastapi_db_user | default('fastapi') }} WITH PASSWORD '{{ fastapi_db_password | default('fastapi_password')
+      }}';"
+  register: create_user_result
+  changed_when: create_user_result.rc == 0
+  failed_when: create_user_result.rc != 0 and "already exists" not in create_user_result.stderr
+- name: Create PostgreSQL database
+  ansible.builtin.command:
+    cmd: sudo -u postgres psql -c "CREATE DATABASE {{ fastapi_db_name | default('fastapi_db') }} OWNER {{ fastapi_db_user | default('fastapi') }};"
+  register: create_db_result
+  changed_when: create_db_result.rc == 0
+  failed_when: create_db_result.rc != 0 and "already exists" not in create_db_result.stderr
+- name: Grant privileges on database
+  ansible.builtin.command:
+    cmd: sudo -u postgres psql -c "GRANT ALL PRIVILEGES ON DATABASE {{ fastapi_db_name | default('fastapi_db') }} TO {{ fastapi_db_user | default('fastapi')
+      }};"
+  register: grant_privs_result
+  changed_when: grant_privs_result.rc == 0
+  failed_when: grant_privs_result.rc != 0
+- name: Create environment configuration file
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ fastapi_app_path | default('/opt/fastapi-tutorial') }}/.env"
+    owner: "{{ fastapi_service_user | default('root') }}"
+    group: "{{ fastapi_service_group | default('root') }}"
+    mode: "0644"
+- name: Create systemd service file
+  ansible.builtin.template:
+    src: fastapi-tutorial.service.j2
+    dest: /etc/systemd/system/fastapi-tutorial.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd daemon
+- name: Enable and start FastAPI service
+  ansible.builtin.service:
+    name: fastapi-tutorial
+    state: started
+    enabled: true
